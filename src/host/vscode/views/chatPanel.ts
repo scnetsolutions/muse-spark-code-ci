@@ -68,6 +68,7 @@ function attachChatPanel(
   registry.setActive(surface)
   panel.onDidChangeViewState((event) => {
     if (!event.webviewPanel.active) {
+      context.onInputFocusChanged(surface, false)
       return
     }
     registry.setActive(surface)
@@ -78,6 +79,7 @@ function attachChatPanel(
     applyTitle()
   })
   panel.onDidDispose(() => {
+    context.onInputFocusChanged(surface, false)
     registration.dispose()
     surface.dispose()
     onDisposed?.()

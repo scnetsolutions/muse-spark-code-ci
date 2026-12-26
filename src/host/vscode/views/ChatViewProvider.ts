@@ -65,6 +65,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     const registration = this.registry.add(surface)
     view.onDidChangeVisibility(() => {
       if (!view.visible) {
+        this.context.onInputFocusChanged(surface, false)
         return
       }
       isUnread = false
@@ -72,6 +73,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       this.registry.setActive(surface)
     })
     view.onDidDispose(() => {
+      this.context.onInputFocusChanged(surface, false)
       registration.dispose()
       surface.dispose()
     })

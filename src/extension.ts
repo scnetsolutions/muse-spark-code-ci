@@ -382,7 +382,7 @@ import { IdeMcpServer } from './host/ide/ideMcpServer'
 import { loadRulesFileBundle } from './host/commands/rulesFileBundle'
 import { insertMentionReference } from './host/commands/insertMention'
 import { openMuseTerminal, type TerminalLaunchOptions } from './host/commands/openInTerminal'
-import { toggleInputFocus } from './host/commands/focusInput'
+import { createInputFocusTracker, toggleInputFocus } from './host/commands/focusInput'
 import { toggleFocusView } from './host/commands/toggleFocusView'
 import { conversationLoader } from './host/conversation/conversationBundle'
 import { questionsDeferAfterSeconds } from './host/vscode/questions/questionStore'
@@ -1096,7 +1096,7 @@ async function activateWindow(
       }
     },
   })
-  let isInputFocused = false
+  const inputFocus = createInputFocusTracker()
   // The file the toggle hands the keyboard back to: focusing the editor
   // group keeps a chat tab active when the chat shares the group, so Focus
   // Input with the composer focused reopens the file the person was in.
@@ -6000,14 +6000,14 @@ async function activateWindow(
           currentSettings().allowDangerouslySkipPermissions && !hardware.isPositivelyHardware(),
       }),
     onInputFocusChanged: (surface, isFocused) => {
-      isInputFocused = isFocused
+      if (!inputFocus.onChanged(surface, isFocused)) return
       if (isFocused) {
         registry.setActive(surface)
       }
       void vscode.commands.executeCommand(
         VSCODE_COMMANDS.setContext,
         CONTEXT_KEYS.inputFocused,
-        isFocused,
+        inputFocus.isFocused(),
       )
     },
     onSurfaceReady: (surface, attachmentEpoch) => {
@@ -7003,6 +7003,13 @@ async function activateWindow(
       // text editor moves the toggle's target.
       if (editor !== undefined) {
         lastTextDocumentUri = editor.document.uri
+        if (inputFocus.clearForTextEditor()) {
+          void vscode.commands.executeCommand(
+            VSCODE_COMMANDS.setContext,
+            CONTEXT_KEYS.inputFocused,
+            false,
+          )
+        }
       }
       // Tab's language-off and snooze states follow the active editor (M94).
       tab.refreshStatus()
@@ -7526,7 +7533,7 @@ async function activateWindow(
     }),
     registerLoggedCommand(log, COMMAND_IDS.focusInput, async () => {
       await toggleInputFocus({
-        isInputFocused: () => isInputFocused,
+        isInputFocused: () => inputFocus.isFocused(),
         activeSurface: () => registry.active,
         focusEditor: async () => {
           // The group focus is a no-op while a chat tab is the group's
