@@ -53,45 +53,26 @@ export function renderPhoneQrPanelHtml(options: PhoneQrPanelHtmlOptions): string
     `script-src 'nonce-${options.nonce}' ${options.cspSource}`,
   ].join('; ')
 
-  let statusPill = `<span class="pill">${escapeHtml(copy.starting)}</span>`
-  let body = `<section class="card"><p class="note">${escapeHtml(copy.starting)}</p></section>`
+  const esc = escapeHtml
+  let statusPill = `<span class="pill">${esc(copy.starting)}</span>`
+  let body = `<section class="card"><p class="note">${esc(copy.starting)}</p></section>`
 
   switch (options.state.kind) {
     case 'ready': {
       statusPill = options.state.connected
-        ? `<span class="pill pill-connected">${escapeHtml(copy.connected)}</span>`
-        : `<span class="pill">${escapeHtml(copy.waiting)}</span>`
-      body = `<section class="card">
-      <p class="note">${escapeHtml(copy.scanPrompt)}</p>
-      <div id="phone-qr-mount" class="qr-wrap" data-qr-value="${escapeHtml(options.state.launchUrl)}" data-qr-label="${escapeHtml(copy.qrAlt)}"></div>
-      <div class="url-box" tabindex="0" aria-label="${escapeHtml(copy.title)}">${escapeHtml(options.state.launchUrl)}</div>
-      <div class="actions">
-        <button type="button" class="primary" data-action="copyLink">${escapeHtml(options.state.copied ? copy.linkCopied : copy.copyLink)}</button>
-        <button type="button" data-action="newLink">${escapeHtml(copy.newLink)}</button>
-        <button type="button" data-action="stop">${escapeHtml(copy.stopSession)}</button>
-      </div>
-      <p class="note">${escapeHtml(copy.securityNote)}</p>
-    </section>`
+        ? `<span class="pill pill-connected">${esc(copy.connected)}</span>`
+        : `<span class="pill">${esc(copy.waiting)}</span>`
+      body = `<section class="card"><p class="note">${esc(copy.scanPrompt)}</p><div id="phone-qr-mount" class="qr-wrap" data-qr-value="${esc(options.state.launchUrl)}" data-qr-label="${esc(copy.qrAlt)}"></div><div class="url-box" tabindex="0" aria-label="${esc(copy.title)}">${esc(options.state.launchUrl)}</div><div class="actions"><button type="button" class="primary" data-action="copyLink">${esc(options.state.copied ? copy.linkCopied : copy.copyLink)}</button><button type="button" data-action="newLink">${esc(copy.newLink)}</button><button type="button" data-action="stop">${esc(copy.stopSession)}</button></div><p class="note">${esc(copy.securityNote)}</p></section>`
       break
     }
     case 'stopped': {
-      statusPill = `<span class="pill">${escapeHtml(copy.stopped)}</span>`
-      body = `<section class="card">
-      <p class="note">${escapeHtml(copy.stopped)}</p>
-      <div class="actions">
-        <button type="button" class="primary" data-action="restart">${escapeHtml(copy.restart)}</button>
-      </div>
-    </section>`
+      statusPill = `<span class="pill">${esc(copy.stopped)}</span>`
+      body = `<section class="card"><p class="note">${esc(copy.stopped)}</p><div class="actions"><button type="button" class="primary" data-action="restart">${esc(copy.restart)}</button></div></section>`
       break
     }
     case 'error': {
-      statusPill = `<span class="pill pill-error">${escapeHtml(copy.unavailable)}</span>`
-      body = `<section class="card">
-      <div class="error-box" role="alert">${escapeHtml(options.state.detail)}</div>
-      <div class="actions">
-        <button type="button" class="primary" data-action="restart">${escapeHtml(copy.restart)}</button>
-      </div>
-    </section>`
+      statusPill = `<span class="pill pill-error">${esc(copy.unavailable)}</span>`
+      body = `<section class="card"><div class="error-box" role="alert">${esc(options.state.detail)}</div><div class="actions"><button type="button" class="primary" data-action="restart">${esc(copy.restart)}</button></div></section>`
       break
     }
     case 'starting': {
@@ -99,29 +80,7 @@ export function renderPhoneQrPanelHtml(options: PhoneQrPanelHtmlOptions): string
     }
   }
 
-  return `<!doctype html>
-<html lang="${escapeHtml(options.locale)}">
-<head>
-<meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="${csp}">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="${escapeHtml(options.styleUri)}" nonce="${options.nonce}">
-<title>${escapeHtml(copy.title)}</title>
-</head>
-<body>
-<main>
-  <header class="header">
-    <h1>${escapeHtml(copy.title)}</h1>
-    <div class="pill-row">
-      <span class="pill">${escapeHtml(copy.badge)}</span>
-      ${statusPill}
-    </div>
-  </header>
-  ${body}
-</main>
-<script type="module" nonce="${options.nonce}" src="${escapeHtml(options.scriptUri)}"></script>
-</body>
-</html>`
+  return `<!doctype html><html lang="${esc(options.locale)}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="${esc(options.styleUri)}" nonce="${options.nonce}"><title>${esc(copy.title)}</title></head><body><main><header class="header"><h1>${esc(copy.title)}</h1><div class="pill-row"><span class="pill">${esc(copy.badge)}</span>${statusPill}</div></header>${body}</main><script type="module" nonce="${options.nonce}" src="${esc(options.scriptUri)}"></script></body></html>`
 }
 
 export interface PhoneChatAssetSources {

@@ -2945,6 +2945,7 @@ if (isWatch) {
     esbuild.context(playbookWindowOptions),
     esbuild.context(imageResizeWorkerOptions),
     esbuild.context(webviewOptions),
+    esbuild.context(phoneChatOptions),
     esbuild.context(portableWatchOptions),
     esbuild.context(portableLoaderOptions),
     esbuild.context(fontInstallOptions),

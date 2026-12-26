@@ -36,6 +36,7 @@ import {
   type PhoneChatAssetSources,
 } from './phoneCompanionPage'
 import {
+  createPhoneReplayState,
   phoneInboundSchema,
   phoneOutboundSchema,
   projectHostMessageForPhone,
@@ -132,10 +133,12 @@ export async function startPhoneCompanionBridge(
   let restoredSessionId = deps.restoredSessionId
   let emitter: ((message: PhoneOutboundMessage) => void) | undefined
   const buffered: PhoneOutboundMessage[] = []
+  const replay = createPhoneReplayState()
   const surfaceId = `phone:${randomUUID()}`
   const documentId = randomUUID()
   let activeContext = randomUUID()
   let isSurfaceDisposed = false
+  let hasAttachedOnce = false
 
   const emitToPhone = (payload: PhoneOutboundMessage): void => {
     if (emitter !== undefined) {
@@ -158,7 +161,9 @@ export async function startPhoneCompanionBridge(
         restoredSessionId = undefined
       }
       const projected = projectHostMessageForPhone(message)
-      if (projected !== undefined) emitToPhone(projected)
+      if (projected === undefined) return
+      replay.apply(projected)
+      emitToPhone(projected)
     },
     reveal(): void {
       // Phone companion renders on the remote device; nothing to focus in VS Code.
@@ -167,7 +172,9 @@ export async function startPhoneCompanionBridge(
       // Remote SSE stream delivers live updates directly.
     },
     setTitle(title: string): void {
-      emitToPhone({ type: 'status', title })
+      const frame: PhoneOutboundMessage = { type: 'status', title }
+      replay.apply(frame)
+      emitToPhone(frame)
     },
     reload(): void {
       // Re-scanning a fresh QR code establishes a new session.
@@ -177,6 +184,7 @@ export async function startPhoneCompanionBridge(
       isSurfaceDisposed = true
       emitter = undefined
       buffered.length = 0
+      replay.clear()
     },
   }
 
@@ -187,6 +195,12 @@ export async function startPhoneCompanionBridge(
       if (isSurfaceDisposed) return Promise.resolve()
       if (message.type === 'ready') {
         emitToPhone({ type: 'status', workspaceName: deps.workspaceName })
+        if (hasAttachedOnce) {
+          for (const frame of replay.replayFrames()) {
+            emitToPhone(frame)
+          }
+        }
+        hasAttachedOnce = true
         deps.onSurfaceReady(surface)
         return Promise.resolve()
       }
@@ -194,14 +208,16 @@ export async function startPhoneCompanionBridge(
       return Promise.resolve()
     },
     subscribe(_sessionId, emit): () => void {
-      emitter = (payload) => {
+      const currentEmitter = (payload: PhoneOutboundMessage): void => {
         emit(payload)
       }
+      emitter = currentEmitter
       deps.onConnectionChanged?.(true)
       for (const pending of buffered.splice(0)) {
         emit(pending)
       }
       return () => {
+        if (emitter !== currentEmitter) return
         emitter = undefined
         deps.onConnectionChanged?.(false)
       }
@@ -273,6 +289,7 @@ export async function startPhoneCompanionBridge(
       surfaceId,
       mintNewUrl(): string {
         server.retireContext(activeContext)
+        buffered.length = 0
         activeContext = randomUUID()
         return server.launchUrl(activeContext, origin)
       },

@@ -67,6 +67,17 @@ export function createPhoneCompanionPanel(deps: PhoneCompanionPanelDeps): PhoneC
     })
   }
 
+  const renderReady = (): void => {
+    if (bridge === undefined) return
+    render({
+      kind: 'ready',
+      connected: isConnected,
+      launchUrl: currentUrl,
+      origin: bridge.origin,
+      copied: isCopied,
+    })
+  }
+
   const stopBridge = async (): Promise<void> => {
     const running = bridge
     bridge = undefined
@@ -113,13 +124,7 @@ export function createPhoneCompanionPanel(deps: PhoneCompanionPanelDeps): PhoneC
       onConnectionChanged: (nextConnected) => {
         if (ticket !== generation || bridge === undefined) return
         isConnected = nextConnected
-        render({
-          kind: 'ready',
-          connected: isConnected,
-          launchUrl: currentUrl,
-          origin: bridge.origin,
-          copied: isCopied,
-        })
+        renderReady()
       },
       onClosed: () => {
         if (ticket !== generation) return
@@ -143,13 +148,7 @@ export function createPhoneCompanionPanel(deps: PhoneCompanionPanelDeps): PhoneC
     currentUrl = started.bridge.launchUrl
     isConnected = false
     isCopied = false
-    render({
-      kind: 'ready',
-      connected: isConnected,
-      launchUrl: currentUrl,
-      origin: started.bridge.origin,
-      copied: isCopied,
-    })
+    renderReady()
   }
 
   const handleAction = async (raw: unknown): Promise<void> => {
@@ -160,26 +159,14 @@ export function createPhoneCompanionPanel(deps: PhoneCompanionPanelDeps): PhoneC
         if (currentUrl === '' || bridge === undefined) return
         await vscode.env.clipboard.writeText(currentUrl)
         isCopied = true
-        render({
-          kind: 'ready',
-          connected: isConnected,
-          launchUrl: currentUrl,
-          origin: bridge.origin,
-          copied: isCopied,
-        })
+        renderReady()
         return
       }
       case 'newLink': {
         if (bridge === undefined) return
         currentUrl = bridge.mintNewUrl()
         isCopied = false
-        render({
-          kind: 'ready',
-          connected: isConnected,
-          launchUrl: currentUrl,
-          origin: bridge.origin,
-          copied: isCopied,
-        })
+        renderReady()
         return
       }
       case 'stop': {

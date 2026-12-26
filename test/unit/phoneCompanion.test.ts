@@ -10,12 +10,12 @@ import {
   renderPhoneQrPanelHtml,
 } from '../../src/host/phone/phoneCompanionPage'
 import {
+  createPhoneReplayState,
   phoneInboundSchema,
   phoneOutboundSchema,
   phoneQrWebviewMessageSchema,
   projectHostMessageForPhone,
 } from '../../src/host/phone/phoneProtocol'
-import type { ChatSurface, ConversationMessage } from '../../src/host/views/chatSurface'
 import { SurfaceRegistry } from '../../src/host/vscode/views/surfaceRegistry'
 import {
   TAILSCALE_MISSING_ERROR,
@@ -23,6 +23,12 @@ import {
 } from '../../src/runtime/companion/tailscaleOrigin'
 import { PANEL_COMPANION_LIMITS } from '../../src/shared/constants'
 import { collectingLogger } from './helpers/collectingLogger'
+import {
+  conversationPanel,
+  modelApiRig,
+  savedSession,
+  type PanelRig,
+} from './helpers/conversationPanel'
 
 const TEMP_DIRS: string[] = []
 const TS_ORIGIN = 'https://devbox.tailnet-abc.ts.net:8443'
@@ -126,6 +132,65 @@ async function postAuthenticatedPhone(
       'X-Muse-Panel': '1',
     },
     body: JSON.stringify(payload),
+  })
+}
+
+async function waitForFrame(
+  frames: readonly unknown[],
+  isMatch: (frame: unknown) => boolean,
+  label: string,
+): Promise<unknown> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const match = frames.find((frame) => isMatch(frame))
+    if (match !== undefined) return match
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  throw new Error(`Timed out waiting for phone SSE frame (${label}); got ${JSON.stringify(frames)}`)
+}
+
+function openPhoneSse(
+  loopbackUrl: string,
+  origin: URL,
+  bearer: string | undefined,
+  sink: unknown[],
+): Promise<{ readonly request: http.ClientRequest; readonly headers: http.IncomingHttpHeaders }> {
+  const loopback = new URL(loopbackUrl)
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: loopback.hostname,
+        port: Number(loopback.port),
+        path: '/events',
+        method: 'POST',
+        headers: {
+          Host: origin.host,
+          Origin: origin.origin,
+          Authorization: `Bearer ${bearer ?? ''}`,
+          'Content-Type': 'application/json',
+          'X-Muse-Panel': '1',
+        },
+      },
+      (res) => {
+        let buf = ''
+        res.on('data', (chunk: Buffer) => {
+          buf += chunk.toString('utf8')
+          while (buf.includes('\n\n')) {
+            const index = buf.indexOf('\n\n')
+            const block = buf.slice(0, index)
+            buf = buf.slice(index + 2)
+            for (const line of block.split('\n')) {
+              if (line.startsWith('data: ')) {
+                sink.push(JSON.parse(line.slice(6)))
+              }
+            }
+          }
+        })
+        resolve({ request: req, headers: res.headers })
+      },
+    )
+    req.on('error', reject)
+    req.write('{}')
+    req.end()
   })
 }
 
@@ -250,6 +315,112 @@ describe('phone companion protocol boundary (M132 Lane B)', () => {
       toolName: 'run_shell',
       detail: 'npm test',
     })
+
+    const notice = projectHostMessageForPhone({
+      type: 'notice',
+      level: 'warning',
+      text: 'Session could not be reopened.',
+    })
+    expect(phoneOutboundSchema.safeParse(notice).success).toBe(true)
+    expect(notice).toEqual({
+      type: 'notice',
+      level: 'warning',
+      text: 'Session could not be reopened.',
+    })
+
+    const snapshot = projectHostMessageForPhone({
+      type: 'openQuestions',
+      snapshot: {
+        sessionId: 'sess-1',
+        questions: [
+          {
+            userInputId: 'ui-open',
+            sessionId: 'sess-1',
+            itemId: 'item-q1',
+            turnId: 'turn-1',
+            key: 'q-key-1',
+            state: 'open',
+            askedAt: 100,
+            deferredAt: 200,
+            reminders: 0,
+            backend: 'modelApi',
+            questions: [
+              {
+                id: 'targets',
+                header: 'Targets',
+                question: 'Pick two targets',
+                selection: { mode: 'multiple', minSelections: 2, maxSelections: 3 },
+                options: [
+                  { label: 'Linux', description: 'x64 build' },
+                  { label: 'macOS' },
+                  { label: 'Windows' },
+                ],
+              },
+            ],
+          },
+          {
+            userInputId: 'ui-settled',
+            sessionId: 'sess-1',
+            itemId: 'item-q2',
+            turnId: 'turn-1',
+            key: 'q-key-2',
+            state: 'answered',
+            askedAt: 100,
+            reminders: 0,
+            backend: 'modelApi',
+            questions: [
+              {
+                id: 'done',
+                header: 'Done',
+                question: 'Already answered',
+                selection: { mode: 'single' },
+                options: [{ label: 'Yes' }],
+              },
+            ],
+          },
+        ],
+      },
+    })
+    expect(phoneOutboundSchema.safeParse(snapshot).success).toBe(true)
+    expect(snapshot).toEqual({
+      type: 'openQuestions',
+      questions: [
+        {
+          userInputId: 'ui-open',
+          questions: [
+            {
+              id: 'targets',
+              header: 'Targets',
+              question: 'Pick two targets',
+              mode: 'multiple',
+              minSelections: 2,
+              maxSelections: 3,
+              options: [
+                { label: 'Linux', description: 'x64 build' },
+                { label: 'macOS' },
+                { label: 'Windows' },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+
+    // Replay tracker retains accumulated deltas and resets on conversation clear.
+    const replay = createPhoneReplayState()
+    replay.apply({ type: 'status', title: 'Live Thread', modelId: 'muse-ember-1.1' })
+    replay.apply({
+      type: 'item',
+      item: { itemId: 'm1', kind: 'agentMessage', status: 'running', text: 'Part 1' },
+    })
+    replay.apply({ type: 'delta', itemId: 'm1', field: 'text', delta: ' + Part 2' })
+    expect(replay.replayFrames()).toContainEqual({
+      type: 'history',
+      title: 'Live Thread',
+      items: [{ itemId: 'm1', kind: 'agentMessage', status: 'running', text: 'Part 1 + Part 2' }],
+    })
+    replay.apply({ type: 'cleared' })
+    expect(replay.replayFrames()).toEqual([{ type: 'status', modelId: 'muse-ember-1.1' }])
   })
 })
 
@@ -313,6 +484,11 @@ describe('phone companion renderers and mobile CSS (M132 Lane B)', () => {
     expect(phoneCss).toContain('env(safe-area-inset-bottom, 0)')
     expect(phoneCss).toContain('font-size: 16px;')
     expect(phoneCss).toContain('min-height: 44px;')
+
+    const buildScript = readFileSync(path.join(process.cwd(), 'scripts', 'build.mjs'), 'utf8')
+    const watchSection = buildScript.split('if (isWatch) {', 2)[1]?.split('} else {', 1)[0] ?? ''
+    expect(watchSection).toContain('esbuild.context(phoneCompanionOptions)')
+    expect(watchSection).toContain('esbuild.context(phoneChatOptions)')
   })
 })
 
@@ -370,13 +546,18 @@ describe('phone companion live loopback bridge (M132 Lane B)', () => {
     },
   )
 
-  it('exchanges a one-time Tailscale launch link, streams live SSE chat and enforces boundaries', async () => {
+  it('bridges a real ConversationController over Tailscale HTTP/SSE and replays history to a replacement phone', async () => {
     const workspace = makeTempDir('muse-phone-live-')
+    const rig = modelApiRig(workspace)
+    const live = await savedSession(rig, workspace, 'Phone Live Session')
     const registry = new SurfaceRegistry()
-    let readySurface: ChatSurface | undefined
-    let restoredAtReady: string | undefined
-    const received: ConversationMessage[] = []
     const connectionStates: boolean[] = []
+    let panel: PanelRig | undefined
+    let boundSurface: Parameters<typeof startPhoneCompanionBridge>[0]['onSurfaceReady'] extends (
+      surface: infer S,
+    ) => void
+      ? S | undefined
+      : never
 
     const started = await startPhoneCompanionBridge({
       locale: 'en',
@@ -385,18 +566,24 @@ describe('phone companion live loopback bridge (M132 Lane B)', () => {
       assets: SAMPLE_ASSETS,
       explicitOrigin: TS_ORIGIN,
       registry,
-      restoredSessionId: 'sess-active-1',
+      restoredSessionId: live.sessionId,
       onSurfaceReady: (surface) => {
-        readySurface = surface
-        restoredAtReady = surface.takeRestoredSessionId()
-        surface.post({
-          type: 'sessionInfo',
-          modelId: 'muse-ember-1.1',
-          sessionId: 'sess-active-1',
+        boundSurface = surface
+        panel ??= conversationPanel({
+          rig,
+          directory: workspace,
+          surface,
+          authToMessage: () => ({ type: 'authState', status: 'signedIn' }),
+          postGitState: () => undefined,
         })
+        panel.controller.surfaceReady()
+        const restoreId = surface.takeRestoredSessionId()
+        if (restoreId !== undefined) {
+          void panel.controller.restoreSession(restoreId)
+        }
       },
       onConversationMessage: (_surface, message) => {
-        received.push(message)
+        if (panel !== undefined) void panel.controller.handle(message)
       },
       onConnectionChanged: (connected) => {
         connectionStates.push(connected)
@@ -438,54 +625,13 @@ describe('phone companion live loopback bridge (M132 Lane B)', () => {
       })
       expect(spoofed.status).toBe(401)
 
-      // 4. Open live SSE /events stream with Bearer token.
-      const loopback = new URL(bridge.loopbackUrl)
+      // 4. Open live SSE /events stream with Bearer token and send `ready` to the real controller.
       const sseFrames: unknown[] = []
-      let sseHeaders: http.IncomingHttpHeaders = {}
-      const sseRequest = await new Promise<http.ClientRequest>((resolve, reject) => {
-        const req = http.request(
-          {
-            hostname: loopback.hostname,
-            port: Number(loopback.port),
-            path: '/events',
-            method: 'POST',
-            headers: {
-              Host: parsedOrigin.host,
-              Origin: parsedOrigin.origin,
-              Authorization: `Bearer ${exchanged.bearer ?? ''}`,
-              'Content-Type': 'application/json',
-              'X-Muse-Panel': '1',
-            },
-          },
-          (res) => {
-            sseHeaders = res.headers
-            let buf = ''
-            res.on('data', (chunk: Buffer) => {
-              buf += chunk.toString('utf8')
-              while (buf.includes('\n\n')) {
-                const index = buf.indexOf('\n\n')
-                const block = buf.slice(0, index)
-                buf = buf.slice(index + 2)
-                for (const line of block.split('\n')) {
-                  if (line.startsWith('data: ')) {
-                    sseFrames.push(JSON.parse(line.slice(6)))
-                  }
-                }
-              }
-            })
-            resolve(req)
-          },
-        )
-        req.on('error', reject)
-        req.write('{}')
-        req.end()
-      })
-
+      const sse = await openPhoneSse(bridge.loopbackUrl, parsedOrigin, exchanged.bearer, sseFrames)
       try {
-        expect(sseHeaders['x-accel-buffering']).toBe('no')
+        expect(sse.headers['x-accel-buffering']).toBe('no')
         expect(connectionStates.at(-1)).toBe(true)
 
-        // 5. Send `ready` from phone -> invokes onSurfaceReady with active VS Code sessionId.
         const readyReply = await postAuthenticatedPhone(
           bridge.loopbackUrl,
           parsedOrigin,
@@ -493,58 +639,77 @@ describe('phone companion live loopback bridge (M132 Lane B)', () => {
           { type: 'ready' },
         )
         expect(readyReply.status).toBe(202)
-        expect(restoredAtReady).toBe('sess-active-1')
-        expect(readySurface).toBeDefined()
 
-        // 6. Push a live assistant delta on the VS Code ChatSurface -> arrives on phone SSE.
-        readySurface?.post({
+        // Real ConversationController.surfaceReady() + restoreSession() deliver real authState and historyLoaded.
+        await waitForFrame(
+          sseFrames,
+          (frame) =>
+            typeof frame === 'object' &&
+            frame !== null &&
+            'type' in frame &&
+            frame.type === 'history' &&
+            'title' in frame &&
+            frame.title === 'Phone Live Session',
+          'initial restored history',
+        )
+        expect(sseFrames).toContainEqual({ type: 'status', authStatus: 'signedIn' })
+
+        // 5. Real controller top-level notices (`info` on resume and `error` on failed resume) reach the phone.
+        await waitForFrame(
+          sseFrames,
+          (frame) =>
+            typeof frame === 'object' &&
+            frame !== null &&
+            'type' in frame &&
+            frame.type === 'notice' &&
+            'level' in frame &&
+            frame.level === 'info' &&
+            'text' in frame &&
+            typeof frame.text === 'string' &&
+            frame.text.includes('Phone Live Session'),
+          'controller info notice on resume',
+        )
+        await panel?.controller.handle({
+          type: 'resumeSession',
+          sessionId: 'nonexistent-session-id',
+        })
+        await waitForFrame(
+          sseFrames,
+          (frame) =>
+            typeof frame === 'object' &&
+            frame !== null &&
+            'type' in frame &&
+            frame.type === 'notice' &&
+            'level' in frame &&
+            frame.level === 'error',
+          'controller error notice on failed resume',
+        )
+
+        // 6. Stream a live item + delta and open question onto the bound surface, then pair a replacement phone.
+        boundSurface?.post({
           type: 'agentEvent',
-          event: { type: 'textDelta', itemId: 'm1', field: 'text', delta: 'Streaming live!' },
-        })
-        await new Promise((resolve) => setTimeout(resolve, 40))
-        expect(sseFrames).toContainEqual({ type: 'status', modelId: 'muse-ember-1.1' })
-        expect(sseFrames).toContainEqual({
-          type: 'delta',
-          itemId: 'm1',
-          field: 'text',
-          delta: 'Streaming live!',
-        })
-
-        // 7. Send chat message and approval decision from phone -> reach conversation controller.
-        const msgReply = await postAuthenticatedPhone(
-          bridge.loopbackUrl,
-          parsedOrigin,
-          exchanged.bearer,
-          { type: 'sendMessage', localId: 'p1', text: 'Run tests' },
-        )
-        expect(msgReply.status).toBe(202)
-        expect(received).toContainEqual({
-          type: 'sendMessage',
-          localId: 'p1',
-          text: 'Run tests',
-          attachmentIds: [],
-        })
-
-        const approvalReply = await postAuthenticatedPhone(
-          bridge.loopbackUrl,
-          parsedOrigin,
-          exchanged.bearer,
-          {
-            type: 'decideApproval',
-            approvalId: 'appr-1',
-            choiceId: 'allow-once',
-            requirementId: { approvalId: 'appr-1', sourceIndex: 0 },
+          event: {
+            type: 'itemStarted',
+            item: { itemId: 'live-1', kind: 'agentMessage', status: 'running', text: 'Hello ' },
           },
-        )
-        expect(approvalReply.status).toBe(202)
-        expect(received).toContainEqual({
-          type: 'decideApproval',
-          approvalId: 'appr-1',
-          choiceId: 'allow-once',
-          requirementId: { approvalId: 'appr-1', sourceIndex: 0 },
         })
+        boundSurface?.post({
+          type: 'agentEvent',
+          event: { type: 'textDelta', itemId: 'live-1', field: 'text', delta: 'from VS Code!' },
+        })
+        await waitForFrame(
+          sseFrames,
+          (frame) =>
+            typeof frame === 'object' &&
+            frame !== null &&
+            'type' in frame &&
+            frame.type === 'delta' &&
+            'delta' in frame &&
+            frame.delta === 'from VS Code!',
+          'live assistant delta',
+        )
 
-        // 8. Privileged host command from phone is rejected at the HTTP boundary.
+        // 7. Privileged host command from phone is rejected at the HTTP boundary.
         const badReply = await postAuthenticatedPhone(
           bridge.loopbackUrl,
           parsedOrigin,
@@ -553,18 +718,78 @@ describe('phone companion live loopback bridge (M132 Lane B)', () => {
         )
         expect(badReply.status).toBe(400)
 
-        // 9. Minting a new QR link rotates the one-time launch code cleanly.
+        // 8. Minting a new QR link rotates the one-time code and replays the live transcript to Phone #2.
         const secondUrl = bridge.mintNewUrl()
         expect(secondUrl).not.toBe(bridge.launchUrl)
         expect(secondUrl.startsWith(`${TS_ORIGIN}/#k=`)).toBe(true)
         const secondExchange = await exchangeLaunchUrl(bridge.loopbackUrl, secondUrl)
         expect(secondExchange.status).toBe(200)
         expect(secondExchange.bearer).toMatch(/^[a-f\d]{64}$/)
+
+        const secondFrames: unknown[] = []
+        const secondSse = await openPhoneSse(
+          bridge.loopbackUrl,
+          parsedOrigin,
+          secondExchange.bearer,
+          secondFrames,
+        )
+        try {
+          const secondReady = await postAuthenticatedPhone(
+            bridge.loopbackUrl,
+            parsedOrigin,
+            secondExchange.bearer,
+            { type: 'ready' },
+          )
+          expect(secondReady.status).toBe(202)
+          const replayedHistory = await waitForFrame(
+            secondFrames,
+            (frame) =>
+              typeof frame === 'object' &&
+              frame !== null &&
+              'type' in frame &&
+              frame.type === 'history' &&
+              'items' in frame &&
+              Array.isArray(frame.items) &&
+              frame.items.some(
+                (item: unknown) =>
+                  typeof item === 'object' &&
+                  item !== null &&
+                  'itemId' in item &&
+                  item.itemId === 'live-1' &&
+                  'text' in item &&
+                  item.text === 'Hello from VS Code!',
+              ),
+            'replacement phone replayed history with accumulated delta',
+          )
+          expect(replayedHistory).toMatchObject({ type: 'history', title: 'Phone Live Session' })
+
+          // 9. Clearing from Phone #2 reaches the real ConversationController and emits `cleared`.
+          const clearReply = await postAuthenticatedPhone(
+            bridge.loopbackUrl,
+            parsedOrigin,
+            secondExchange.bearer,
+            { type: 'clearConversation' },
+          )
+          expect(clearReply.status).toBe(202)
+          await waitForFrame(
+            secondFrames,
+            (frame) =>
+              typeof frame === 'object' &&
+              frame !== null &&
+              'type' in frame &&
+              frame.type === 'cleared',
+            'real controller conversationCleared',
+          )
+        } finally {
+          secondSse.request.destroy()
+        }
       } finally {
-        sseRequest.destroy()
+        sse.request.destroy()
       }
     } finally {
+      panel?.controller.dispose()
       await bridge.stop()
+      await rig.host.flush()
     }
     expect(registry.size).toBe(0)
   })
