@@ -13,6 +13,38 @@ export interface FocusInputDeps {
   readonly openSidebar: () => Thenable<unknown>
 }
 
+export interface InputFocusTracker {
+  readonly isFocused: () => boolean
+  /** Applies a focus transition for `surface`; returns false when an unfocused blur belongs to another surface. */
+  onChanged(surface: ChatSurface, isFocused: boolean): boolean
+  /** Clears stale focus when a real text editor becomes active over an editor-tab chat panel (`panel:*`). */
+  clearForTextEditor(): boolean
+}
+
+const PANEL_SURFACE_PREFIX = 'panel:'
+
+/** Tracks which chat surface owns composer focus so deactivating a panel never leaves `focusInput` stale. */
+export function createInputFocusTracker(): InputFocusTracker {
+  let focused: ChatSurface | undefined
+  return {
+    isFocused: () => focused !== undefined,
+    onChanged(surface, isFocused) {
+      if (isFocused) {
+        focused = surface
+        return true
+      }
+      if (focused !== undefined && focused !== surface) return false
+      focused = undefined
+      return true
+    },
+    clearForTextEditor() {
+      if (!focused?.id.startsWith(PANEL_SURFACE_PREFIX)) return false
+      focused = undefined
+      return true
+    },
+  }
+}
+
 export async function toggleInputFocus(deps: FocusInputDeps): Promise<void> {
   if (deps.isInputFocused()) {
     await deps.focusEditor()

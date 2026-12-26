@@ -28,15 +28,15 @@ const MAIN_TREE = z.object({
 })
 
 // Hosted runners got no answer from one of these URLs for more than half a
-// minute at a time (five jobs in three runs of PR #147), and the failure did
-// not say which. A request that gets no answer (its deadline passes, the
-// connection fails) is made again: four attempts of REQUEST_MS each, with
-// these pauses before the second, third and fourth. One dead URL fails the
-// check after about a minute and a half (60 s of attempts, 33 s of pauses),
-// and the failure names the URL, the attempts and the time waited. An answer
-// is never asked for twice: an HTTP error, a redirect away from HTTPS, a
-// wrong type or wrong content fails the check at once.
+// minute at a time (five jobs in three runs of PR #147), or hit transient CDN
+// 502/503/504 responses on raw.githubusercontent.com. A request that gets no
+// answer (its deadline passes, the connection fails) or a transient 502/503/504
+// is made again: four attempts of REQUEST_MS each, with these pauses before
+// the second, third and fourth. Client errors (4xx), 500, redirects away from
+// HTTPS, wrong content-type or wrong content fail the check at once.
 const RETRY_PAUSES_MS = [3000, 10_000, 20_000]
+const HTTP_RETRY_PAUSES_MS = [500, 1000, 2000, 3000, 5000, 8000, 10_000, 12_000]
+const RETRYABLE_HTTP_STATUSES = new Set([502, 503, 504])
 
 /** No answer came: the request's own deadline, or Node's fetch failing to connect. */
 function isNetworkFailure(error) {
@@ -66,19 +66,35 @@ One request and `read`'s use of its reply, under one deadline per attempt
 (reading a body can time out as well). Whatever `read` throws about an
 answer ends the check; only a network failure is tried again.
 */
-async function request(fetcher, url, headers, read) {
+async function request(
+  fetcher,
+  url,
+  headers,
+  read,
+  retryPausesMs = RETRY_PAUSES_MS,
+  cache = 'no-store',
+) {
+  const httpRetryPausesMs = retryPausesMs === RETRY_PAUSES_MS ? HTTP_RETRY_PAUSES_MS : retryPausesMs
   const started = Date.now()
   for (let attempt = 1; ; attempt += 1) {
     try {
       const reply = await fetcher(url, {
-        cache: 'no-store',
+        ...(cache !== undefined && { cache }),
         signal: globalThis.AbortSignal.timeout(REQUEST_MS),
         ...(headers !== undefined && { headers }),
       })
+      if (RETRYABLE_HTTP_STATUSES.has(reply.status)) {
+        const wait = httpRetryPausesMs[attempt - 1]
+        if (wait !== undefined) {
+          await reply.body?.cancel()
+          await pause(wait)
+          continue
+        }
+      }
       return await read(reply)
     } catch (error) {
       if (!isNetworkFailure(error)) throw error
-      const wait = RETRY_PAUSES_MS[attempt - 1]
+      const wait = retryPausesMs[attempt - 1]
       if (wait === undefined) {
         const seconds = Math.round((Date.now() - started) / 1000)
         throw new Error(
@@ -94,7 +110,7 @@ async function request(fetcher, url, headers, read) {
 // Hosted runners share an IP's unauthenticated API quota (HTTP 403 when spent),
 // so CI passes its job token; it goes to this GitHub API request only, never to
 // an image host.
-async function publicMainFiles(fetcher, githubToken) {
+async function publicMainFiles(fetcher, githubToken, retryPausesMs) {
   const tree = await request(
     fetcher,
     PUBLIC_MAIN_TREE,
@@ -103,6 +119,7 @@ async function publicMainFiles(fetcher, githubToken) {
       if (!reply.ok) throw new Error(`Public main tree HTTP ${reply.status}`)
       return MAIN_TREE.parse(await reply.json())
     },
+    retryPausesMs,
   )
   return new Set(tree.tree.filter((entry) => entry.type === 'blob').map((entry) => entry.path))
 }
@@ -230,8 +247,11 @@ export async function checkReadmeBadges(documents, version, options = {}) {
     return `Badges: ${images.size} HTTPS images; network skipped: ${skipReason}`
   }
   const fetcher = options.fetch ?? fetch
+  const retryPausesMs = options.retryPausesMs ?? RETRY_PAUSES_MS
   const mainFiles =
-    checkout.size === 0 ? new Set() : await publicMainFiles(fetcher, options.githubToken)
+    checkout.size === 0
+      ? new Set()
+      : await publicMainFiles(fetcher, options.githubToken, retryPausesMs)
   let localImages = 0
   for (const url of images) {
     const relative = checkout.get(url)
@@ -241,23 +261,33 @@ export async function checkReadmeBadges(documents, version, options = {}) {
     }
     // A badge's SVG text, read inside the attempt so its deadline covers the
     // body; undefined for a content image, whose bytes are not inspected.
-    const body = await request(fetcher, url, undefined, async (reply) => {
-      if (!reply.ok) throw new Error(`Badge image HTTP ${reply.status}: ${url}`)
-      if (reply.url && new URL(reply.url).protocol !== 'https:') {
-        throw new Error(`Badge image redirected away from HTTPS: ${url}`)
-      }
-      if (!isBadgeUrl(url)) {
-        if (!/^image\//i.test(reply.headers.get('content-type') ?? '')) {
-          throw new Error(`Content image did not return an image: ${url}`)
+    // Raster screenshots on raw.githubusercontent.com use default CDN caching:
+    // sending `cache: 'no-store'` bypasses Fastly's edge cache and hits GitHub
+    // Varnish `503 Backend.max_conn reached`.
+    const body = await request(
+      fetcher,
+      url,
+      undefined,
+      async (reply) => {
+        if (!reply.ok) throw new Error(`Badge image HTTP ${reply.status}: ${url}`)
+        if (reply.url && new URL(reply.url).protocol !== 'https:') {
+          throw new Error(`Badge image redirected away from HTTPS: ${url}`)
         }
-        await reply.body?.cancel()
-        return
-      }
-      if (!/^image\/svg\+xml\b/i.test(reply.headers.get('content-type') ?? '')) {
-        throw new Error(`Badge did not return SVG: ${url}`)
-      }
-      return await reply.text()
-    })
+        if (!isBadgeUrl(url)) {
+          if (!/^image\//i.test(reply.headers.get('content-type') ?? '')) {
+            throw new Error(`Content image did not return an image: ${url}`)
+          }
+          await reply.body?.cancel()
+          return
+        }
+        if (!/^image\/svg\+xml\b/i.test(reply.headers.get('content-type') ?? '')) {
+          throw new Error(`Badge did not return SVG: ${url}`)
+        }
+        return await reply.text()
+      },
+      retryPausesMs,
+      isBadgeUrl(url) ? 'no-store' : undefined,
+    )
     if (body === undefined) continue
     if (/<!DOCTYPE/i.test(body)) throw new Error(`Badge SVG contains a doctype: ${url}`)
     const dom = new JSDOM(body, { contentType: 'image/svg+xml' })
