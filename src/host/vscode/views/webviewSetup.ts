@@ -278,6 +278,7 @@ export function configureWebview(
         break
       }
       case 'inputFocusChanged': {
+        if (message.focused && options.isActive?.() === false) break
         context.onInputFocusChanged(surface, message.focused)
         break
       }
